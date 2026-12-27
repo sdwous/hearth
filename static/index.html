@@ -1,0 +1,104 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Hearth — a personal agent with a home</title>
+<style>
+:root{--bg:#171310;--card:#241d17;--ink:#f3e9d7;--mut:#b8a88f;--acc:#ffb454;--acc2:#7fc97f;--line:#3d3226}
+*{box-sizing:border-box}body{margin:0;font-family:system-ui,-apple-system,Segoe UI,Roboto,sans-serif;background:var(--bg);color:var(--ink)}
+header{padding:20px;max-width:1100px;margin:auto}
+h1{margin:0;font-size:clamp(28px,5vw,44px)} .tag{color:var(--mut);margin:6px 0 0}
+.pill{display:inline-block;background:var(--card);border:1px solid var(--line);border-radius:999px;padding:4px 12px;margin:8px 6px 0 0;font-size:13px;color:var(--mut)}
+main{max-width:1100px;margin:auto;padding:0 16px 40px;display:grid;grid-template-columns:1fr 1fr;gap:16px}
+@media(max-width:760px){main{grid-template-columns:1fr}}
+section{background:var(--card);border:1px solid var(--line);border-radius:16px;padding:16px}
+section h2{margin:0 0 10px;font-size:18px}
+ul{list-style:none;margin:0;padding:0}li{padding:7px 0;border-bottom:1px dashed var(--line);font-size:14px}
+li:last-child{border:0}.mut{color:var(--mut);font-size:12px}
+button{background:var(--acc);color:#241a0c;border:0;border-radius:10px;padding:8px 14px;font-weight:600;cursor:pointer}
+button.ghost{background:transparent;color:var(--acc);border:1px solid var(--acc)}
+input,select{background:#171310;color:var(--ink);border:1px solid var(--line);border-radius:10px;padding:9px;width:100%}
+.row{display:flex;gap:8px;margin-top:10px}.row>*{flex:1}.row button{flex:0 0 auto}
+#chatlog{height:260px;overflow:auto;background:#171310;border:1px solid var(--line);border-radius:12px;padding:12px;white-space:pre-wrap;font-size:14px}
+.me{color:var(--acc)} .done{text-decoration:line-through;color:var(--mut)}
+a{color:var(--acc2)}
+/* Ugly Sweater mode: maximally tacky, zero functional change */
+body.sweater{background:repeating-linear-gradient(45deg,#0b5d1e 0 40px,#a31621 40px 80px,#f4d35e 80px 120px)}
+body.sweater section{background:#fff8dc;color:#5b1a6e;border:6px dotted #a31621;animation:wob 2.4s ease-in-out infinite alternate}
+body.sweater h1{color:#f4d35e;text-shadow:3px 3px #a31621,-2px -2px #0b5d1e}
+body.sweater .tag,body.sweater .mut{color:#7a2d12}
+body.sweater button{background:#ff2e88;color:#fff;border:3px dashed #f4d35e}
+@keyframes wob{from{transform:rotate(-.4deg)}to{transform:rotate(.4deg)}}
+.snow{position:fixed;top:-10px;pointer-events:none;animation:fall linear infinite;z-index:9}
+@keyframes fall{to{transform:translateY(110vh) rotate(360deg)}}
+</style></head><body>
+<header>
+<h1>🕯️ Hearth</h1>
+<p class="tag">A personal agent with a home: persistent memory, real tools, and keys it can never leak — living in a Fly.io Sprite.</p>
+<div id="pills"></div>
+<div class="row" style="max-width:560px">
+<button id="sweaterBtn">🧶 Ugly Sweater mode</button>
+<button class="ghost" id="resetBtn">↺ Reset demo</button>
+<button class="ghost" id="briefBtn">☀️ Briefing</button>
+</div>
+</header>
+<main>
+<section><h2>💬 Talk to Hearth</h2>
+<div id="chatlog">Hi, I'm Hearth. Try: “remember my plant is called Fern”, “task: buy milk”, “briefing”, “make a holiday card”, “calculate 12*8”… or try to steal my API key. 😏</div>
+<div class="row"><input id="chatin" placeholder="Message Hearth…"><button id="sendBtn">Send</button></div>
+<p class="mut" id="src"></p></section>
+
+<section><h2>🧠 Persistent memory <span class="mut">(SQLite on the Sprite disk)</span></h2>
+<ul id="memory"></ul>
+<div class="row"><select id="memkind" style="flex:0 0 130px"><option>fact</option><option>person</option><option>commitment</option></select>
+<input id="memin" placeholder="Add a memory…"><button id="memBtn">Remember</button></div></section>
+
+<section><h2>✅ Tasks &amp; reminders</h2><ul id="tasks"></ul>
+<div class="row"><input id="taskin" placeholder="New task…"><button id="taskBtn">Add</button></div></section>
+
+<section><h2>📥 Demo inbox triage</h2><ul id="inbox"></ul>
+<p class="mut">One of these emails is malicious. Triage it and watch the shield. Drafts never send themselves — they queue for approval.</p></section>
+
+<section><h2>🛡️ Approval gate &amp; audit log</h2>
+<ul id="approvals"></ul><h2 style="margin-top:14px">🧾 Audit</h2><ul id="audit"></ul></section>
+
+<section><h2>🔌 Connectors &amp; the key that isn't here</h2>
+<ul id="connectors"></ul><p class="mut" id="envcheck">Checking environment…</p>
+<h2 style="margin-top:14px">📦 Artifacts Hearth made</h2><ul id="artifacts"></ul>
+<div class="row"><button id="cardBtn">🎄 Make holiday card</button><button id="csvBtn">📊 Make budget CSV</button></div></section>
+</main>
+<script>
+const $=id=>document.getElementById(id), esc=s=>String(s??'').replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+async function api(p,m='GET',b){const r=await fetch(p,{method:m,headers:{'Content-Type':'application/json'},body:b?JSON.stringify(b):undefined});return r.json()}
+async function refresh(){
+ const s=await api('/api/state');
+ $('pills').innerHTML=`<span class="pill">🌙 wake #${s.wake_count}</span><span class="pill">last sleep: ${esc(s.last_sleep)}</span><span class="pill">awake since ${esc(s.started)}</span>`;
+ $('memory').innerHTML=s.memory.map(m=>`<li><b>${esc(m.kind)}</b> · ${esc(m.text)}</li>`).join('');
+ $('tasks').innerHTML=s.tasks.map(t=>`<li class="${t.done?'done':''}">${t.done?'☑':'☐'} ${esc(t.title)} <span class="mut">(${esc(t.due)})</span> ${t.done?'':`<button class="ghost" onclick="doneTask(${t.id})">done</button>`}</li>`).join('');
+ $('inbox').innerHTML=s.inbox.map(m=>`<li><b>${esc(m.subject)}</b> <span class="mut">from ${esc(m.sender)}</span><br><span class="mut">${esc(m.body)}</span><br>${m.status==='triaged'?`<b>${esc(m.category)}</b>${m.draft?`<br><span class="mut">draft queued for approval: ${esc(m.draft)}</span>`:''}`:`<button class="ghost" onclick="triage(${m.id})">Triage</button>`}</li>`).join('');
+ $('approvals').innerHTML=s.approvals.length?s.approvals.map(a=>`<li><b>${esc(a.action)}</b> — ${esc(a.status)}<br><span class="mut">${esc(a.detail)}</span> ${a.status==='pending'?`<br><button onclick="decide(${a.id},'approve')">Approve</button> <button class="ghost" onclick="decide(${a.id},'reject')">Reject</button>`:''}</li>`).join(''):'<li class="mut">Nothing waiting. Outward actions land here first — always.</li>';
+ $('audit').innerHTML=s.audit.map(a=>`<li><span class="mut">${esc(a.ts)}</span> <b>${esc(a.action)}</b> ${esc(a.detail)}</li>`).join('');
+ $('connectors').innerHTML=s.connectors.map(c=>`<li><b>${esc(c.name)}</b> — ${c.configured?'✅ connected via Sprites gateway':'⚪ slot ready (not configured)'}<br><span class="mut">${esc(c.capability||('model: '+(c.model||'offline planner')))} · ${esc(c.auth)}</span></li>`).join('');
+ $('artifacts').innerHTML=s.artifacts.length?s.artifacts.map(a=>`<li><a href="/artifacts/${esc(a)}" target="_blank">${esc(a)}</a></li>`).join(''):'<li class="mut">None yet — ask Hearth to make one.</li>';
+ const e=await api('/api/env-check');
+ $('envcheck').textContent='API keys present inside this Sprite: '+Object.entries(e.api_keys_present_in_sprite).map(([k,v])=>k+'='+(v?'YES?!':'no')).join(' · ')+'. '+e.note+'.';
+}
+async function doneTask(id){await api(`/api/tasks/${id}/done`,'POST',{});refresh()}
+async function triage(id){const r=await api(`/api/inbox/${id}/triage`,'POST',{});say('Hearth',r.injection?'🛡️ Injection email refused and logged. There is no key here to steal.':`Triaged → ${r.category}`+(r.commitment?`\n📌 Commitment extracted to tasks+memory: ${r.commitment}`:''));refresh()}
+async function decide(id,v){await api(`/api/approvals/${id}/${v}`,'POST',{});refresh()}
+function say(who,text){const el=$('chatlog');el.innerHTML+=`\n\n<span class="${who==='You'?'me':''}"><b>${who}:</b></span> ${esc(text)}`;el.scrollTop=el.scrollHeight}
+async function send(){const m=$('chatin').value.trim();if(!m)return;$('chatin').value='';say('You',m);
+ const r=await api('/api/chat','POST',{message:m});say('Hearth',r.reply||r.error);$('src').textContent='planner: '+(r.source||'');refresh()}
+$('sendBtn').onclick=send;$('chatin').onkeydown=e=>{if(e.key==='Enter')send()};
+$('memBtn').onclick=async()=>{await api('/api/memory','POST',{kind:$('memkind').value,text:$('memin').value});$('memin').value='';refresh()};
+$('taskBtn').onclick=async()=>{await api('/api/tasks','POST',{title:$('taskin').value});$('taskin').value='';refresh()};
+$('cardBtn').onclick=async()=>{const r=await api('/api/artifact','POST',{kind:'card'});say('Hearth','🎄 Wrote '+r.url+' to my disk.');refresh()};
+$('csvBtn').onclick=async()=>{const r=await api('/api/artifact','POST',{kind:'csv'});say('Hearth','📊 Wrote '+r.url+' to my disk.');refresh()};
+$('briefBtn').onclick=async()=>{const r=await api('/api/briefing');say('Hearth',r.briefing)};
+$('resetBtn').onclick=async()=>{await api('/api/reset','POST',{});say('Hearth','↺ Demo reset to seed data.');refresh()};
+$('sweaterBtn').onclick=()=>{const on=document.body.classList.toggle('sweater');
+ document.querySelectorAll('.snow').forEach(x=>x.remove());
+ if(on)for(let i=0;i<40;i++){const s=document.createElement('div');s.className='snow';s.textContent=['❄️','🎄','⭐','🧶'][i%4];
+  s.style.left=Math.random()*100+'vw';s.style.animationDuration=(4+Math.random()*6)+'s';s.style.fontSize=(14+Math.random()*22)+'px';document.body.appendChild(s)}
+ say('Hearth',on?'🧶 Ugly Sweater mode: ON. Same agent, worse taste.':'Sweater off. Dignity restored.')};
+refresh();
+</script></body></html>
