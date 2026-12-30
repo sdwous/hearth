@@ -16,7 +16,16 @@ import os
 import urllib.request
 import urllib.error
 
-DEFAULT_MODEL = "openai/gpt-4o-mini"
+# Free-tier models only: the managed connector on a no-card plan carries $0
+# prepaid credit, so paid models 403. Free models pass through the gateway
+# at $0; several are listed because free upstreams rate-limit independently.
+DEFAULT_MODEL = "nvidia/nemotron-3-ultra-550b-a55b:free"
+FALLBACK_MODELS = [
+    "google/gemma-4-31b-it:free",
+    "z-ai/glm-5.3:free",
+    "nvidia/nemotron-3-nano-omni-30b-a3b-reasoning:free",
+    "liquid/lfm-3-1.7b:free",
+]
 
 
 class ConnectorNotConfigured(Exception):
@@ -55,21 +64,29 @@ class OpenRouterGateway:
         est = sum(len(m.get("content", "")) for m in messages) // 4 + max_tokens
         if self.tokens_used_today + est > self.daily_token_cap:
             raise RuntimeError("daily token cap reached; using offline planner")
-        payload = json.dumps({
-            "model": self.model,
-            "messages": messages,
-            "max_tokens": max_tokens,
-            "temperature": 0.3,
-        }).encode()
-        req = urllib.request.Request(
-            self.url, data=payload, method="POST",
-            headers={"Content-Type": "application/json"},  # deliberately no Authorization
-        )
-        with urllib.request.urlopen(req, timeout=20) as resp:
-            data = json.loads(resp.read().decode())
-        usage = data.get("usage") or {}
-        self.tokens_used_today += int(usage.get("total_tokens") or est)
-        return data["choices"][0]["message"]["content"].strip()
+        last_exc = None
+        for model in [self.model] + [m for m in FALLBACK_MODELS if m != self.model]:
+            payload = json.dumps({
+                "model": model,
+                "messages": messages,
+                "max_tokens": max_tokens,
+                "temperature": 0.3,
+            }).encode()
+            req = urllib.request.Request(
+                self.url, data=payload, method="POST",
+                headers={"Content-Type": "application/json"},  # deliberately no Authorization
+            )
+            try:
+                with urllib.request.urlopen(req, timeout=30) as resp:
+                    data = json.loads(resp.read().decode())
+            except Exception as exc:  # free upstream rate-limited/down: next model
+                last_exc = exc
+                continue
+            usage = data.get("usage") or {}
+            self.tokens_used_today += int(usage.get("total_tokens") or est)
+            self.model = model  # stick with the model that answered
+            return data["choices"][0]["message"]["content"].strip()
+        raise RuntimeError(f"all gateway models failed: {last_exc}")
 
 
 class PartnerConnector:
